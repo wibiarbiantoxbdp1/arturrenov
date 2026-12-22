@@ -14,6 +14,8 @@
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
     <!-- Chart.js -->
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <!-- Supabase JS SDK v2 -->
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 
     <script>
         tailwind.config = {
@@ -882,73 +884,88 @@
         <span id="toastText">Berhasil disimpan!</span>
     </div>
 
-    <script type="module">
-        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
-        import { getAuth, signInWithCustomToken, signInAnonymously } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
-        import { getFirestore, doc, setDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+    <script>
+        // ============================================================
+        // KONFIGURASI SUPABASE (Ganti dengan URL & Anon Key Anda)
+        // ============================================================
+        const SUPABASE_URL = 'https://ygsdvtllgxcikvqkfqts.supabase.co';
+        const SUPABASE_ANON_KEY = 'sb_publishable_O35hI88_L1UhgoMjGqUQOQ_Tn05OziB';
+        const SUPABASE_TABLE = 'artur_renov_state';
+        const SUPABASE_ROW_ID = 'main_project_v1';
+        const LOCAL_STORAGE_KEY = 'artur_renov_data_v1';
 
-        window.fbReady = false;
-        window.fbUser = null;
-        window.fbStateDocRef = null;
-        window.fbSetDoc = setDoc;
-        window.fbOnSnapshot = onSnapshot;
+        window.sbClient = null;
+        window.sbReady = false;
 
-        async function initRealtimeSync() {
+        async function initSupabaseSync() {
             const statusEl = document.getElementById('syncStatusText');
             const mobileDot = document.getElementById('mobileSyncBadge');
-            try {
-                // Konfigurasi Firebase proyek websitearturrenov (langsung aktif di GitHub Pages & perangkat lain)
-                const firebaseConfig = {
-                    apiKey: "AIzaSyCgx9WApSmQyJmV95QzTM2JlUd3g3JoV8U",
-                    authDomain: "websitearturrenov.firebaseapp.com",
-                    projectId: "websitearturrenov",
-                    storageBucket: "websitearturrenov.firebasestorage.app",
-                    messagingSenderId: "534783865733",
-                    appId: "1:534783865733:web:dcb6c0187ba1ab1bce8aec",
-                    measurementId: "G-RSPZ233HWE"
-                };
-                const appId = typeof __app_id !== 'undefined' ? __app_id : 'websitearturrenov';
-                const app = initializeApp(firebaseConfig);
-                const auth = getAuth(app);
-                const db = getFirestore(app);
 
-                if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
-                    await signInWithCustomToken(auth, __initial_auth_token);
+            const isConfigured =
+                SUPABASE_URL.startsWith('https://') &&
+                !SUPABASE_URL.includes('GANTI_DENGAN') &&
+                SUPABASE_ANON_KEY.length > 20 &&
+                !SUPABASE_ANON_KEY.includes('GANTI_DENGAN');
+
+            if (!isConfigured || !window.supabase) {
+                if (statusEl) statusEl.innerHTML = '<span class="w-2 h-2 rounded-full bg-amber-400"></span> Mode Lokal (Isi Key Supabase)';
+                if (mobileDot) mobileDot.className = 'w-2.5 h-2.5 rounded-full bg-amber-400';
+                return;
+            }
+
+            try {
+                window.sbClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+                // 1. Ambil data awal dari Supabase
+                const { data, error } = await window.sbClient
+                    .from(SUPABASE_TABLE)
+                    .select('payload')
+                    .eq('id', SUPABASE_ROW_ID)
+                    .maybeSingle();
+
+                if (error) throw error;
+
+                window.sbReady = true;
+
+                if (data && data.payload) {
+                    if (typeof window.applyRemoteData === 'function') {
+                        window.applyRemoteData(data.payload);
+                    }
                 } else {
-                    await signInAnonymously(auth);
+                    // Jika baris belum ada, simpan data saat ini ke Supabase
+                    await pushDataToCloud();
                 }
 
-                window.fbUser = auth.currentUser;
-                window.fbStateDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'renovtrack_shared', 'state_v1');
-                window.fbReady = true;
-
-                onSnapshot(window.fbStateDocRef, (snap) => {
-                    if (snap.exists()) {
-                        const remote = snap.data();
-                        if (remote && remote.payloadJson) {
-                            const parsed = JSON.parse(remote.payloadJson);
-                            if (typeof window.applyRemoteData === 'function') {
-                                window.applyRemoteData(parsed);
+                // 2. Dengarkan perubahan real-time dari perangkat lain
+                window.sbClient
+                    .channel('artur-renov-realtime')
+                    .on(
+                        'postgres_changes',
+                        { event: '*', schema: 'public', table: SUPABASE_TABLE, filter: `id=eq.${SUPABASE_ROW_ID}` },
+                        (payload) => {
+                            if (payload.new && payload.new.payload) {
+                                if (typeof window.applyRemoteData === 'function') {
+                                    window.applyRemoteData(payload.new.payload);
+                                }
                             }
                         }
-                    } else {
-                        if (typeof window.pushDataToCloud === 'function') {
-                            window.pushDataToCloud();
+                    )
+                    .subscribe((status) => {
+                        if (status === 'SUBSCRIBED') {
+                            if (statusEl) statusEl.innerHTML = '<span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span> Live Sync (Supabase)';
+                            if (mobileDot) mobileDot.className = 'w-2.5 h-2.5 rounded-full bg-emerald-500';
                         }
-                    }
-                    if (statusEl) statusEl.innerHTML = '<span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span> Live Sync Aktif';
-                    if (mobileDot) mobileDot.className = 'w-2.5 h-2.5 rounded-full bg-emerald-500';
-                }, (error) => {
-                    console.error('Firestore sync error:', error);
-                    if (statusEl) statusEl.innerHTML = '<span class="w-2 h-2 rounded-full bg-rose-500"></span> Sync Terputus';
-                    if (mobileDot) mobileDot.className = 'w-2.5 h-2.5 rounded-full bg-rose-500';
-                });
+                    });
+
+                if (statusEl) statusEl.innerHTML = '<span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span> Live Sync (Supabase)';
+                if (mobileDot) mobileDot.className = 'w-2.5 h-2.5 rounded-full bg-emerald-500';
             } catch (err) {
-                console.error('Init Firebase failed:', err);
-                if (statusEl) statusEl.innerHTML = '<span class="w-2 h-2 rounded-full bg-rose-500"></span> Offline';
+                console.error('Supabase init error:', err);
+                window.sbReady = false;
+                if (statusEl) statusEl.innerHTML = '<span class="w-2 h-2 rounded-full bg-rose-500"></span> Sync Gagal (Tersimpan Lokal)';
+                if (mobileDot) mobileDot.className = 'w-2.5 h-2.5 rounded-full bg-rose-500';
             }
         }
-        initRealtimeSync();
     </script>
 
     <script>
@@ -1029,7 +1046,20 @@
             activityLogs: []
         };
 
-        let appData = JSON.parse(JSON.stringify(DEFAULT_DATA));
+        function loadLocalData() {
+            try {
+                const raw = localStorage.getItem(LOCAL_STORAGE_KEY);
+                if (raw) {
+                    const parsed = JSON.parse(raw);
+                    if (parsed && parsed.project) return parsed;
+                }
+            } catch (e) {
+                console.warn('Gagal membaca localStorage:', e);
+            }
+            return JSON.parse(JSON.stringify(DEFAULT_DATA));
+        }
+
+        let appData = loadLocalData();
         let currentUser = null;
         let areaChartInstance = null;
         let typeChartInstance = null;
@@ -1065,16 +1095,20 @@
         }
 
         async function pushDataToCloud() {
-            if (!window.fbReady || !window.fbUser || !window.fbStateDocRef) return;
+            if (!window.sbReady || !window.sbClient) return;
             try {
-                await window.fbSetDoc(window.fbStateDocRef, {
-                    payloadJson: JSON.stringify(appData),
-                    updatedAt: new Date().toISOString(),
-                    updatedBy: currentUser ? currentUser.id : 'system'
-                });
+                const { error } = await window.sbClient
+                    .from(SUPABASE_TABLE)
+                    .upsert({
+                        id: SUPABASE_ROW_ID,
+                        payload: appData,
+                        updated_at: new Date().toISOString(),
+                        updated_by: currentUser ? currentUser.id : 'system'
+                    }, { onConflict: 'id' });
+                if (error) throw error;
             } catch (e) {
-                console.error('Gagal sync ke cloud:', e);
-                showToast('Gagal menyinkronkan ke perangkat lain.', 'error');
+                console.error('Gagal sync ke Supabase:', e);
+                showToast('Data tersimpan lokal, gagal sync ke Supabase.', 'error');
             }
         }
         window.pushDataToCloud = pushDataToCloud;
@@ -1084,6 +1118,7 @@
             isApplyingRemote = true;
             appData = remoteData;
             ensureUsersExist();
+            try { localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(appData)); } catch (e) {}
             if (currentUser) {
                 const updated = appData.users.find(u => u.id === currentUser.id);
                 if (updated && updated.active) {
@@ -1096,6 +1131,13 @@
         };
 
         function saveData() {
+            // Selalu simpan ke localStorage dulu agar data tidak pernah hilang
+            try {
+                localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(appData));
+            } catch (e) {
+                console.warn('localStorage penuh/gagal:', e);
+            }
+            // Lalu sinkronkan ke Supabase jika aktif
             if (!isApplyingRemote) {
                 pushDataToCloud();
             }
@@ -1483,7 +1525,7 @@
             closeModal('modalUser');
             renderUsers();
             applyPermissionsUI();
-            showToast('Data User ID & akses berhasil disimpan dan disinkronkan!');
+            showToast('Data User ID & akses berhasil disimpan!');
         }
 
         function deleteUser(userId) {
@@ -2209,6 +2251,7 @@
             renderAll();
             applyPermissionsUI();
             switchTab('dashboard');
+            initSupabaseSync();
             openLoginModal();
         };
     </script>
